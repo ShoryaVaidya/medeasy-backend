@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Medical Report Explainer — Frontend (Proxy)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<!-- pdf.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
+<style>
+  :root{--brand:#1565c0;--bg:#eef6ff}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,Segoe UI,Roboto,Arial;background:var(--bg);margin:0;color:#0b2545}
+  header{background:var(--brand);color:#fff;padding:14px 18px;text-align:center;font-weight:700}
+  .wrap{max-width:900px;margin:24px auto;padding:0 16px}
+  .card{background:#fff;border-radius:12px;padding:18px;box-shadow:0 8px 20px rgba(2,6,23,.06)}
+  .uploader{border:2px dashed #9fc4ff;padding:18px;border-radius:10px;text-align:center;cursor:pointer}
+  input[type=file]{display:none}
+  .box{background:#f8fbff;border:1px solid #e6f0ff;padding:12px;border-radius:8px;white-space:pre-wrap;margin-top:12px}
+  .loader{width:36px;height:36px;border:4px solid #e6f1ff;border-top:4px solid var(--brand);border-radius:50%;animation:spin 1s linear infinite;margin:12px auto}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .hint{font-size:.9rem;color:#3b4a66;margin-top:8px}
+  footer{text-align:center;color:#5b6b85;padding:18px 0}
+  button{background:var(--brand);color:#fff;border:none;padding:10px 14px;border-radius:8px;cursor:pointer}
+  button:disabled{opacity:.6;cursor:not-allowed}
+</style>
+</head>
+<body>
+<header>🩺 Medical Report Explainer (Frontend)</header>
+
+<div class="wrap">
+  <div class="card">
+    <label class="uploader">
+      <input id="fileInput" type="file" accept="application/pdf">
+      <strong>📄 Click to upload a medical PDF</strong>
+      <div class="hint">Text-based PDFs only (Ultrasound, Blood tests). Scanned PDFs need OCR.</div>
+    </label>
+
+    <div style="display:flex;gap:10px;margin-top:12px;align-items:center">
+      <select id="language">
+        <option value="english">English (simple)</option>
+        <option value="hinglish">Hinglish</option>
+        <option value="hindi">Hindi (सरल)</option>
+      </select>
+      <select id="style">
+        <option value="concise">Concise</option>
+        <option value="detailed">Detailed</option>
+        <option value="bullet">Bullets</option>
+      </select>
+      <button id="clearBtn" type="button">Reset</button>
+    </div>
+
+    <div id="preview" class="box" style="display:none"></div>
+    <div id="loading" style="display:none;text-align:center">
+      <div class="loader"></div>
+      <div class="hint">Sending cleaned text to backend for AI explanation…</div>
+    </div>
+    <div id="result" class="box" style="display:none"></div>
+    <div id="message" class="box" style="display:none"></div>
+    <div class="hint" style="margin-top:12px">⚠️ Frontend does not contain API key. Backend must proxy the request to Gemini (or other model).</div>
+  </div>
+</div>
+
+<footer>Use with backend proxy (Node/Express) — keeps your API key safe.</footer>
+
+<script>
+  // PDF.js worker
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.worker.min.js";
+
+  // Backend endpoint (relative). If backend runs on another origin, provide full URL here.
+  // Example: const BACKEND_URL = "http://localhost:3000/api/explain";
+  const BACKEND_URL = "http://localhost:3000/api/explain";
+
+
+  const fileInput = document.getElementById("fileInput");
+  const preview = document.getElementById("preview");
+  const loading = document.getElementById("loading");
+  const result = document.getElementById("result");
+  const message = document.getElementById("message");
+  const language = document.getElementById("language");
+  const styleSel = document.getElementById("style");
+  const clearBtn = document.getElementById("clearBtn");
+
+  clearBtn.onclick = () => {
+    fileInput.value = "";
+    preview.style.display = "none";
+    result.style.display = "none";
+    message.style.display = "none";
+  };
+
+  fileInput.addEventListener("change", async () => {
+    const f = fileInput.files?.[0];
+    if (!f) return;
+    // reset messages
+    preview.style.display = "none";
+    result.style.display = "none";
+    message.style.display = "none";
+
+    try {
+      const buffer = await f.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument(new Uint8Array(buffer)).promise;
+
+      let text = "";
+      for (let i=1; i<=pdf.numPages; i++){
+        const page = await pdf.getPage(i);
+        const tc = await page.getTextContent();
+        text += tc.items.map(it => it.str).join(" ") + " ";
+      }
+
+      preview.innerHTML = "<b>Extracted preview:</b><br><br>" + escapeHtml(text.slice(0,1200)) + (text.length>1200 ? " …" : "");
+      preview.style.display = "";
+
+      // if text too small, it's probably scanned PDF
+      if (!text || text.trim().length < 20){
+        message.innerHTML = "⚠️ Extracted almost no selectable text. This PDF might be scanned (image). Use OCR version.";
+        message.style.display = "";
+        return;
+      }
+
+      // clean up and limit for stability
+      let cleaned = text.replace(/[^\x09\x0A\x0D\x20-\x7E]/g, " ");
+      cleaned = cleaned.replace(/\s+/g, " ").trim().slice(0, 1800);
+
+      // build prompt for backend
+      const prompt = buildPrompt(cleaned, language.value, styleSel.value);
+
+      // show loader
+      loading.style.display = "";
+      // call backend proxy
+      const resp = await fetch(BACKEND_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt })
+      });
+
+      loading.style.display = "none";
+
+      if (!resp.ok) {
+        const txt = await resp.text();
+        message.innerHTML = "❌ Backend returned error: " + resp.status + " — " + escapeHtml(txt);
+        message.style.display = "";
+        return;
+      }
+
+      const data = await resp.json();
+      // expected backend returns { explanation: "..." } or full model response
+      let explanation = "";
+      if (data.explanation) explanation = data.explanation;
+      else if (data?.candidates?.[0]?.content?.parts?.[0]?.text) explanation = data.candidates[0].content.parts[0].text;
+      else if (typeof data === "string") explanation = data;
+      else explanation = JSON.stringify(data, null, 2);
+
+      result.innerHTML = "<b>AI Explanation:</b><br><br>" + escapeHtml(explanation);
+      result.style.display = "";
+
+    } catch (err) {
+      loading.style.display = "none";
+      message.innerHTML = "❌ Error: " + escapeHtml(err?.message || String(err));
+      message.style.display = "";
+    }
+  });
+
+  function buildPrompt(text, lang, style) {
+    const langMap = {
+      english: "Write in very simple English suitable for a non-medical person.",
+      hinglish: "Write in Hinglish (mix Hindi + English) with simple words.",
+      hindi: "सादा हिंदी में बताइये (सरल शब्दों में)।"
+    };
+    const styleMap = {
+      concise: "Keep it concise: 4–6 bullets with a short summary.",
+      detailed: "Give sectioned explanation with headings and short paragraphs.",
+      bullet: "Only bullet points, grouped by section."
+    };
+    const base = [
+      langMap[lang] || langMap.english,
+      styleMap[style] || styleMap.concise,
+      "Do not provide medical advice or diagnosis beyond what's in the report.",
+      "Include a short 'What this means' summary at the end.",
+      "End with: 'This is not medical advice. Consult your doctor.'"
+    ].join(" ");
+    return `${base}\n\nReport text:\n${text}`;
+  }
+
+  function escapeHtml(s) {
+    return (s || "").toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+</script>
+</body>
+</html>

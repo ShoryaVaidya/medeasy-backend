@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AI Medical Report Explainer</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
+  <style>
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: linear-gradient(120deg, #e3f2fd, #bbdefb);
+      margin: 0; padding: 0;
+      color: #222;
+    }
+    header {
+      background: #1565c0;
+      color: white;
+      text-align: center;
+      padding: 15px;
+      font-size: 22px;
+      font-weight: bold;
+    }
+    .container {
+      max-width: 800px;
+      background: #fff;
+      margin: 30px auto;
+      padding: 25px;
+      border-radius: 10px;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+    }
+    input[type=file] {
+      display: none;
+    }
+    label {
+      display: block;
+      text-align: center;
+      padding: 20px;
+      border: 2px dashed #90caf9;
+      border-radius: 10px;
+      cursor: pointer;
+      color: #1565c0;
+      font-weight: 600;
+    }
+    #output, #explanation {
+      white-space: pre-wrap;
+      background: #fafafa;
+      padding: 15px;
+      border-radius: 10px;
+      margin-top: 15px;
+      border: 1px solid #ddd;
+    }
+    footer {
+      text-align: center;
+      margin-top: 40px;
+      padding: 15px;
+      color: #555;
+    }
+    .loader {
+      border: 4px solid #eee;
+      border-top: 4px solid #1565c0;
+      border-radius: 50%;
+      width: 30px;
+      height: 30px;
+      animation: spin 1s linear infinite;
+      margin: 10px auto;
+    }
+    @keyframes spin { 
+      0% { transform: rotate(0deg);} 
+      100% { transform: rotate(360deg);}
+    }
+  </style>
+</head>
+<body>
+
+  <header>🩺 AI Medical Report Explainer</header>
+  <div class="container">
+    <label for="fileInput">📄 Click to Upload Medical Report (PDF)</label>
+    <input type="file" id="fileInput" accept=".pdf">
+    <div id="output"></div>
+    <div id="loading" style="display:none;text-align:center;">
+      <div class="loader"></div>
+      <p>Analyzing report with AI...</p>
+    </div>
+    <div id="explanation"></div>
+  </div>
+  <footer>Developed by Shorya Vaidya ⚙️</footer>
+
+  <script>
+    const fileInput = document.getElementById("fileInput");
+    const output = document.getElementById("output");
+    const explanation = document.getElementById("explanation");
+    const loader = document.getElementById("loading");
+
+    fileInput.addEventListener("change", async function() {
+      const file = fileInput.files[0];
+      if (!file) return;
+
+      const fileReader = new FileReader();
+      fileReader.onload = async function() {
+        const typedarray = new Uint8Array(this.result);
+        const pdf = await pdfjsLib.getDocument(typedarray).promise;
+        let textContent = "";
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const text = await page.getTextContent();
+          const pageText = text.items.map(item => item.str).join(" ");
+          textContent += pageText + "\n\n";
+        }
+
+        output.textContent = "📄 Extracted Text:\n\n" + textContent.slice(0, 1000) + "...";
+        loader.style.display = "block";
+        explanation.textContent = "";
+
+        const response = await fetch("/api/explain", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: textContent })
+        });
+
+        const data = await response.json();
+        loader.style.display = "none";
+        explanation.innerHTML = "🤖 <b>AI Explanation:</b><br>" + data.explanation;
+      };
+      fileReader.readAsArrayBuffer(file);
+    });
+  </script>
+
+</body>
+</html>

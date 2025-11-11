@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>AI Medical Report Explainer – Gemini 2.0 Flash</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.min.js"></script>
+<style>
+  :root { --brand:#1565c0; --bg:#eaf2ff; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;background:var(--bg);color:#122}
+  header{background:var(--brand);color:#fff;padding:14px 18px;text-align:center;font-weight:700;letter-spacing:.2px}
+  .wrap{max-width:900px;margin:24px auto;padding:0 16px}
+  .card{background:#fff;border-radius:14px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.08)}
+  .uploader{border:2px dashed #86b6ff;border-radius:12px;padding:18px;text-align:center;cursor:pointer}
+  .uploader:hover{background:#f5f9ff}
+  input[type=file]{display:none}
+  .row{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}
+  select,button{appearance:none;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;background:#fff;font-weight:600}
+  button{background:var(--brand);color:#fff;border:none;cursor:pointer}
+  button:disabled{opacity:.6;cursor:not-allowed}
+  .hint{font-size:.88rem;color:#475569;margin-top:6px}
+  .box{background:#f8fafc;border:1px solid #e5e7eb;border-radius:12px;padding:12px;margin-top:14px;white-space:pre-wrap;word-wrap:break-word}
+  .success{background:#e8f5e9;border-left:6px solid #2e7d32}
+  .warn{background:#fff7ed;border-left:6px solid #f59e0b}
+  .err{background:#fee2e2;border-left:6px solid #dc2626}
+  .loader{width:36px;height:36px;border:4px solid #e5efff;border-top:4px solid var(--brand);border-radius:50%;animation:spin 1s linear infinite;margin:12px auto}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  footer{color:#4b5563;text-align:center;margin:18px 0 28px}
+  .pill{display:inline-block;font-size:.8rem;padding:2px 10px;border-radius:999px;background:#eef2ff;color:#3730a3;margin-left:6px}
+</style>
+</head>
+<body>
+<header>🩺 AI Medical Report Explainer <span class="pill">Gemini 2.0 Flash</span></header>
+
+<div class="wrap">
+  <div class="card">
+    <label class="uploader">
+      <input id="fileInput" type="file" accept="application/pdf" />
+      <strong>📄 Click to upload a Medical PDF report</strong><br>
+      <span class="hint">Text-based PDFs work best. Scanned PDFs need OCR.</span>
+    </label>
+
+    <div class="row">
+      <div>
+        <label class="hint">Explanation language</label><br>
+        <select id="lang">
+          <option value="english" selected>English (Simple)</option>
+          <option value="hinglish">Hinglish</option>
+          <option value="hindi">Hindi</option>
+        </select>
+      </div>
+      <div>
+        <label class="hint">Style</label><br>
+        <select id="style">
+          <option value="concise" selected>Concise</option>
+          <option value="detailed">Detailed</option>
+          <option value="bullet">Bullet-Points</option>
+        </select>
+      </div>
+      <div>
+        <label class="hint">Audience</label><br>
+        <select id="aud">
+          <option value="layperson" selected>General Person</option>
+          <option value="student">Medical Student</option>
+        </select>
+      </div>
+      <div style="margin-left:auto">
+        <label class="hint">&nbsp;</label><br>
+        <button id="btnReset" type="button">Reset</button>
+      </div>
+    </div>
+
+    <div id="preview" class="box" style="display:none"></div>
+
+    <div id="loading" style="display:none;text-align:center">
+      <div class="loader"></div>
+      <div class="hint">Analyzing report using Gemini 2.0…</div>
+    </div>
+
+    <div id="output" class="box success" style="display:none"></div>
+    <div id="warn" class="box warn" style="display:none"></div>
+    <div id="error" class="box err" style="display:none"></div>
+
+    <div class="hint" style="margin-top:14px">
+      ⚠️ Local testing only. Don’t publish your API key publicly.
+    </div>
+  </div>
+</div>
+
+<footer>Built for Medical PDF Explanations · Add OCR for scanned PDFs</footer>
+
+<script>
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.10.377/pdf.worker.min.js";
+
+  // ✅ Replace with your real Gemini API Key
+  const API_KEY = "AIzaSyADCVt7M1yMzD9niuIS59An-IXczzNDIfI";
+
+  // ✅ Correct model
+  const MODEL_ID = "gemini-2.0-flash";
+
+  // ✅ Correct endpoint
+  const ENDPOINT = `https://generativelanguage.googleapis.com/v1/models/${MODEL_ID}:generateContent`;
+
+  const $ = (id) => document.getElementById(id);
+
+  const preview = $("preview");
+  const output = $("output");
+  const warn = $("warn");
+  const errorBox = $("error");
+  const loading = $("loading");
+  const fileInput = $("fileInput");
+
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+
+    try {
+      output.style.display = "none";
+      warn.style.display = "none";
+      errorBox.style.display = "none";
+
+      const arrayBuf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument(new Uint8Array(arrayBuf)).promise;
+
+      let text = "";
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const items = await page.getTextContent();
+        text += items.items.map((x) => x.str).join(" ") + " ";
+      }
+
+      preview.innerHTML = "<b>Extracted Text Preview:</b><br><br>" +
+        escapeHtml(text.slice(0, 1200));
+      preview.style.display = "";
+
+      // If scanned PDF
+      if (text.trim().length < 20) {
+        warn.innerHTML = "⚠️ This PDF looks scanned or image-based. Add OCR (Tesseract.js) next.";
+        warn.style.display = "";
+        return;
+      }
+
+      let cleaned = text.replace(/[^\x09\x0A\x0D\x20-\x7E]/g, " ");
+      cleaned = cleaned.replace(/\s+/g, " ").trim().slice(0, 1800);
+
+      loading.style.display = "";
+
+      const prompt = `
+Explain this medical report in simple terms:
+${cleaned}
+
+- No extra diagnosis
+- Explain each organ finding
+- End with disclaimer
+`;
+
+      const resp = await fetch(ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": API_KEY
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: 400 }
+        })
+      });
+
+      loading.style.display = "none";
+
+      const data = await resp.json();
+      if (data.error) {
+        errorBox.innerHTML =
+          "❌ Gemini Error: " + data.error.message;
+        errorBox.style.display = "";
+        return;
+      }
+
+      const aiText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      output.innerHTML = aiText || "No explanation generated.";
+      output.style.display = "";
+
+    } catch (err) {
+      loading.style.display = "none";
+      errorBox.innerHTML = "❌ Error: " + err.message;
+      errorBox.style.display = "";
+    }
+  });
+
+  function escapeHtml(text) {
+    return text.replace(/[&<>"]/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])
+    );
+  }
+</script>
+</body>
+</html>
